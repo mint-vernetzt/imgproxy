@@ -1,61 +1,86 @@
-networks:
-    default:
-        name: ${DOCKER_NETWORK}
-
 services:
-    traefik:
-        restart: unless-stopped
-        image: traefik:latest
-        command:
-            - "--api.insecure=true"
-            - "--providers.docker=true"
-            - "--providers.docker.exposedbydefault=false"
-            - "--entrypoints.http.address=:80"
-            - "--entrypoints.https.address=:443"
-            - "--certificatesresolvers.myresolver.acme.tlschallenge=true"
-            - "--certificatesresolvers.myresolver.acme.email=${LETSENCRYPT_EMAIL}"
-            - "--certificatesresolvers.myresolver.acme.storage=/letsencrypt/acme.json"
-        ports:
-            - 80:80
-            - 443:443
-        volumes:
-            - ./letsencrypt:/letsencrypt
-            - /var/run/docker.sock:/var/run/docker.sock:ro
-        networks:
-            - default
 
-    imgproxy:
-        restart: unless-stopped
-        image: darthsim/imgproxy:latest
-        extra_hosts:
-            - "${SUPABASE_DOMAIN}:${SUPABASE_PRIVATE_IP:-0.0.0.0}"
-        environment:
-            - IMGPROXY_KEY=${IMGPROXY_KEY}
-            - IMGPROXY_SALT=${IMGPROXY_SALT}
-        networks:
-            - default
+  imgproxy:
+    restart: unless-stopped
+    image: darthsim/imgproxy:v4.0.28
+    extra_hosts:
+      - "${SUPABASE_DOMAIN:-host.docker.internal}:${SUPABASE_PRIVATE_IP:-host-gateway}"
+    environment:
+      IMGPROXY_KEY: ${IMGPROXY_KEY}
+      IMGPROXY_SALT: ${IMGPROXY_SALT}
+      IMGPROXY_ALLOWED_SOURCES: ${IMGPROXY_ALLOWED_SOURCES}
+      IMGPROXY_MAX_REDIRECTS: ${IMGPROXY_MAX_REDIRECTS}
+      IMGPROXY_MAX_SRC_RESOLUTION: ${IMGPROXY_MAX_SRC_RESOLUTION}
+      IMGPROXY_MAX_SRC_FILE_SIZE: ${IMGPROXY_MAX_SRC_FILE_SIZE}
 
-    nginx:
-        restart: unless-stopped
-        image: nginx:latest
-        links:
-            - traefik
-            - imgproxy
-        volumes:
-            - ./nginx/templates:/etc/nginx/templates
-            - ./cache:/cache
-        environment:
-            - CACHE_KEYS_ZONE_SIZE=${CACHE_KEYS_ZONE_SIZE}
-            - CACHE_MAX_SIZE=${CACHE_MAX_SIZE}
-            - CACHE_INACTIVE=${CACHE_INACTIVE}
-        networks:
-            - default
-        labels:
-            - "traefik.enable=true"
-            - "traefik.http.routers.nginx-http.rule=Host(`${HOST}`)"
-            - "traefik.http.routers.nginx-http.entrypoints=http"
-            - "traefik.http.routers.nginx-http.middlewares=nginx-https"
-            - "traefik.http.middlewares.nginx-https.redirectscheme.scheme=https"
-            - "traefik.http.routers.nginx-https.rule=Host(`${HOST}`)"
-            - "traefik.http.routers.nginx-https.entrypoints=https"
-            - "traefik.http.routers.nginx-https.tls.certresolver=myresolver"
+  nginx:
+    image: nginx:1.31.11-alpine
+    restart: unless-stopped
+
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+
+    volumes:
+      - ./cache:/cache
+      - ./nginx/conf.d:/etc/nginx/conf.d
+      - ./nginx/templates:/etc/nginx/templates:ro
+      - ./nginx/entrypoint.sh:/docker-entrypoint.sh
+      - letsencrypt:/etc/letsencrypt:ro
+      - acme-challenge:/var/www/certbot:ro
+
+    environment:
+      ENABLE_TLS: ${ENABLE_TLS:-false}
+      DOMAIN: ${DOMAIN:-localhost}
+      CACHE_KEYS_ZONE_SIZE: ${CACHE_KEYS_ZONE_SIZE:-100m}
+      CACHE_MAX_SIZE: ${CACHE_MAX_SIZE:-1g}
+      CACHE_INACTIVE: ${CACHE_INACTIVE:-24h}
+
+    entrypoint: ["/bin/sh", "/docker-entrypoint.sh"]
+
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "curl",
+          "--fail",
+          "--silent",
+          "--show-error",
+          "--max-time",
+          "2",
+          "--header",
+          "Host: ${DOMAIN:-localhost}",
+          "http://127.0.0.1/healthz"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+    depends_on:
+      imgproxy:
+        condition: service_started
+
+  certbot:
+    image: certbot/certbot:v5.12.1
+    restart: unless-stopped
+
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - acme-challenge:/var/www/certbot:rw
+      - ./certbot/entrypoint.sh:/docker-entrypoint.sh
+
+    environment:
+      ENABLE_TLS: ${ENABLE_TLS:-false}
+      DOMAIN: ${DOMAIN:-localhost}
+      EMAIL: ${CERTBOT_EMAIL:-}
+
+    entrypoint: ["/bin/sh", "/docker-entrypoint.sh"]
+
+    depends_on:
+      nginx:
+        condition: service_healthy
+
+volumes:
+  letsencrypt:
+  acme-challenge:

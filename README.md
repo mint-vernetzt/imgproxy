@@ -10,18 +10,19 @@ A simple docker orchestration to create a caching [imgproxy](https://imgproxy.ne
 ## Setup
 
 - Create a `.env` based off `.env.example` and set appropriate values
-- Make sure the configured docker network exists (`docker network create <network-name>`)
 
 ## Running
 
 - Start: `docker compose up -d`
-- All containers are configured with restart policy `unless-stopped` and will automatically spin up after a system
-  restart
+- All containers are configured with restart policy `unless-stopped` and will automatically spin up after a system restart
 
 ## Notes
 
-- Letsencrypt certificate information will be stored in the `letsencrypt/` folder
+- Letsencrypt certificate information will be stored in the `letsencrypt` docker volume
+- ACME challenge will be stored in the `acme-challenge` docker volume
 - Images will be cached in the `cache/` folder
+- Certbot is set up for auto renewal.
+  - Test with: `docker compose exec certbot certbot renew --dry-run`
 
 ## Links
 
