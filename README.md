@@ -21,6 +21,8 @@ A simple docker orchestration to create a caching [imgproxy](https://imgproxy.ne
 - Letsencrypt certificate information will be stored in the `letsencrypt` docker volume
 - ACME challenge will be stored in the `acme-challenge` docker volume
 - Images will be cached in the `cache/` folder
+- Deleting an image in Supabase does not delete it here: nginx serves cached copies until `IMGPROXY_TTL` runs out or nobody requested them for `CACHE_INACTIVE`. Browsers keep their own copy for `IMGPROXY_TTL`
+  - Clear the whole nginx cache: `docker compose exec -u nginx nginx sh -c 'rm -rf /cache/*'`
 - Certbot is set up for auto renewal.
   - Test with: `docker compose exec certbot certbot renew --dry-run`
 

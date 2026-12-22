@@ -17,8 +17,9 @@ if [ "$ENABLE_TLS" = "true" ] && [ -n "$DOMAIN" ]; then
   
   echo "Using email: $EMAIL"
   
-  # Generate or renew certificate
-  certbot certonly \
+  # Generate or renew certificate. "certbot renew" below does nothing without a first certificate, so retry until there is one.
+  # 15 minutes stays below Let's Encrypt's limit for failed validations (5 per hour).
+  until certbot certonly \
     --webroot \
     -w /var/www/certbot \
     -d "$DOMAIN" \
@@ -26,7 +27,11 @@ if [ "$ENABLE_TLS" = "true" ] && [ -n "$DOMAIN" ]; then
     --agree-tos \
     --non-interactive \
     --keep-until-expiring
-  
+  do
+    echo "Certificate request failed. Retrying in ${RETRY_INTERVAL:-15m}..." >&2
+    sleep "${RETRY_INTERVAL:-15m}"
+  done
+
   echo "Certificate request finished. Nginx will reload automatically when a certificate is available."
   
   # Renewal loop

@@ -1,19 +1,44 @@
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
 services:
 
   imgproxy:
+    <<: *hardening
     restart: unless-stopped
     image: darthsim/imgproxy:v4.0.28
     extra_hosts:
-      - "${SUPABASE_DOMAIN:-host.docker.internal}:${SUPABASE_PRIVATE_IP:-host-gateway}"
+      # Prod (SUPABASE_PRIVATE_IP set): the Supabase domain goes straight to the private IP
+      # Dev (empty): imgproxy reaches Supabase on the host via host.docker.internal
+      - "${SUPABASE_PRIVATE_IP:+${SUPABASE_DOMAIN:?set SUPABASE_DOMAIN in .env}:}${SUPABASE_PRIVATE_IP:-host.docker.internal:host-gateway}"
+    tmpfs: [/tmp]
+    networks: [backend]
+    mem_limit: ${IMGPROXY_MEM_LIMIT:-2g}
+    pids_limit: 512
     environment:
-      IMGPROXY_KEY: ${IMGPROXY_KEY}
-      IMGPROXY_SALT: ${IMGPROXY_SALT}
-      IMGPROXY_ALLOWED_SOURCES: ${IMGPROXY_ALLOWED_SOURCES}
-      IMGPROXY_MAX_REDIRECTS: ${IMGPROXY_MAX_REDIRECTS}
-      IMGPROXY_MAX_SRC_RESOLUTION: ${IMGPROXY_MAX_SRC_RESOLUTION}
-      IMGPROXY_MAX_SRC_FILE_SIZE: ${IMGPROXY_MAX_SRC_FILE_SIZE}
+      IMGPROXY_KEY: ${IMGPROXY_KEY:?set IMGPROXY_KEY in .env}
+      IMGPROXY_SALT: ${IMGPROXY_SALT:?set IMGPROXY_SALT in .env}
+      IMGPROXY_ALLOWED_SOURCES: ${IMGPROXY_ALLOWED_SOURCES:?set IMGPROXY_ALLOWED_SOURCES in .env}
+      IMGPROXY_MAX_REDIRECTS: ${IMGPROXY_MAX_REDIRECTS:-0}
+      IMGPROXY_MAX_SRC_RESOLUTION: ${IMGPROXY_MAX_SRC_RESOLUTION:-50}
+      IMGPROXY_MAX_SRC_FILE_SIZE: ${IMGPROXY_MAX_SRC_FILE_SIZE:-6291456}
+      IMGPROXY_MAX_RESULT_DIMENSION: ${IMGPROXY_MAX_RESULT_DIMENSION:-4096}
+      IMGPROXY_WORKERS: ${IMGPROXY_WORKERS:-4}
+      IMGPROXY_TIMEOUT: ${IMGPROXY_TIMEOUT:-30s}
+      IMGPROXY_TTL: ${IMGPROXY_TTL:-31536000}
+    healthcheck:
+      test: [ "CMD", "imgproxy", "health" ]
+      timeout: "10s"
+      interval: "10s"
+      retries: 3
 
   nginx:
+    <<: *hardening
     image: nginx:1.31.11-alpine
     restart: unless-stopped
 
@@ -21,18 +46,24 @@ services:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"
 
+    networks: [frontend, backend]
+    # Only what the master process needs to bind 80/443, own the cache and switch the workers to the nginx user
+    cap_add: [NET_BIND_SERVICE, CHOWN, SETUID, SETGID]
+    # The rendered default.conf lives in the tmpfs, so the container never writes to the repo
+    tmpfs: [/etc/nginx/conf.d, /var/cache/nginx, /run, /tmp]
+
     volumes:
       - ./cache:/cache
-      - ./nginx/conf.d:/etc/nginx/conf.d
+      - ./nginx/conf.d/01-gdpr-safe-logs.conf:/etc/nginx/conf.d/01-gdpr-safe-logs.conf:ro
       - ./nginx/templates:/etc/nginx/templates:ro
-      - ./nginx/entrypoint.sh:/docker-entrypoint.sh
+      - ./nginx/entrypoint.sh:/docker-entrypoint.sh:ro
       - letsencrypt:/etc/letsencrypt:ro
       - acme-challenge:/var/www/certbot:ro
 
     environment:
       ENABLE_TLS: ${ENABLE_TLS:-false}
       DOMAIN: ${DOMAIN:-localhost}
-      CACHE_KEYS_ZONE_SIZE: ${CACHE_KEYS_ZONE_SIZE:-100m}
+      CACHE_KEYS_ZONE_SIZE: ${CACHE_KEYS_ZONE_SIZE:-20m}
       CACHE_MAX_SIZE: ${CACHE_MAX_SIZE:-1g}
       CACHE_INACTIVE: ${CACHE_INACTIVE:-24h}
 
@@ -62,13 +93,16 @@ services:
         condition: service_started
 
   certbot:
+    <<: *hardening
     image: certbot/certbot:v5.12.1
     restart: unless-stopped
+    networks: [frontend]
+    tmpfs: [/tmp, /var/log/letsencrypt, /var/lib/letsencrypt]
 
     volumes:
-      - letsencrypt:/etc/letsencrypt
+      - letsencrypt:/etc/letsencrypt:rw
       - acme-challenge:/var/www/certbot:rw
-      - ./certbot/entrypoint.sh:/docker-entrypoint.sh
+      - ./certbot/entrypoint.sh:/docker-entrypoint.sh:ro
 
     environment:
       ENABLE_TLS: ${ENABLE_TLS:-false}
@@ -84,3 +118,7 @@ services:
 volumes:
   letsencrypt:
   acme-challenge:
+
+networks:
+  frontend:
+  backend:
