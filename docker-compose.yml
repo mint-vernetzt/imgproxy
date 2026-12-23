@@ -79,9 +79,7 @@ services:
           "--show-error",
           "--max-time",
           "2",
-          "--header",
-          "Host: ${DOMAIN:-localhost}",
-          "http://127.0.0.1/healthz"
+          "http://${DOMAIN:-localhost}/healthz"
         ]
       interval: 5s
       timeout: 3s
